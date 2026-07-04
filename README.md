@@ -31,7 +31,7 @@ ls.addPeri(smi, [sub_halo]) # adds pericenter events (see below) to each halo
 There are three kinds of data containers: Event, Halo, and System. An Event (has several subclasses) indicates when something happens to a halo and contains specifications for how/when that event should be marked. A Halo object contains the data relevant to a single halo. A System contains methods that require interfacing between halos.
 ```python
 from phalanx.containers import System
-sys = System([host_halo, sub_halo], spa['simulation']['box_size'])
+sys = System([host_halo, sub_halo], spa['simulation']['box_size'] * 1e3) # convert box size to kpc/h
 # adjust halo positions to be wrt the center of mass of the system
 sys.setCOMOrigin() 
 ```
