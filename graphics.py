@@ -1,9 +1,13 @@
 import pyvista as pv
-from containers import Halo, Event
+try:
+    from .containers import Halo, Event
+    from . import global_names as gn
+except ImportError:
+    from containers import Halo, Event
+    import global_names as gn
 import os
 import numpy as np
 from typing import Tuple, List, Union
-import global_names as gn
 import copy
 
 def _check_color(value):

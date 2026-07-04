@@ -1,6 +1,10 @@
 # functions for loading sparta data and quickly creating containers
-from containers import Halo, Peri, Ifl, System
-import global_names as gn
+try:
+    from .containers import Halo, Peri, Ifl, System
+    from . import global_names as gn
+except ImportError:
+    from containers import Halo, Peri, Ifl, System
+    import global_names as gn
 import numpy as np
 from typing import List, Iterable
 
@@ -17,7 +21,8 @@ def makeHalo(sminterface, halo_id, default_position = 'x_spa') -> Halo:
     pos = np.squeeze(pos)
     # by default, pos is in cMpc/h. convert to comoving kpc / h
     pos = pos * 1e3
-    halo = Halo(ogid, pos, sminterface.s['simulation']['snap_z'])
+    time = sminterface.s['simulation'].get('snap_t', None)
+    halo = Halo(ogid, pos, sminterface.s['simulation']['snap_z'], time=time)
 
     return halo
 

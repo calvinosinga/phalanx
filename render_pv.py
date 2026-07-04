@@ -1,5 +1,8 @@
 import os
-import global_names as gn
+try:
+    from . import global_names as gn
+except ImportError:
+    import global_names as gn
 import glob
 import numpy as np
 def main(scene_dir, verbose = 1):

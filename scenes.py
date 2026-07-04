@@ -1,8 +1,13 @@
-from graphics import Graphic, Sphere, Line, Marker, Arrow
-from containers import Halo, Peri, System, Event
+try:
+    from .graphics import Graphic, Sphere, Line, Marker, Arrow
+    from .containers import Halo, Peri, System, Event
+    from . import global_names as gn
+except ImportError:
+    from graphics import Graphic, Sphere, Line, Marker, Arrow
+    from containers import Halo, Peri, System, Event
+    import global_names as gn
 from typing import List, Union, Optional, Dict, Tuple
 import numpy as np
-import global_names as gn
 import copy
 
 def _toIterable(var):
@@ -378,13 +383,13 @@ class Scene:
         # 3) Project the corners into the new camera basis --------------------
         # screen plane axes: right (X), viewUp (Y)
         proj_2d = (corners - center) @ np.vstack([right, viewUp]).T  # (8×2)
-        width, height = proj_2d.ptp(axis=0)               # extents in plane
+        width, height = np.ptp(proj_2d, axis=0)               # extents in plane
         width  += 2 * pad
         height += 2 * pad
         parallel_scale = height / 2.0                     # ParaView definition
 
         # depth along viewDir to avoid near-plane clipping
-        depth_extent = np.dot(corners - center, viewDir).ptp()
+        depth_extent = np.ptp(np.dot(corners - center, viewDir))
         distance     = depth_extent / 2.0 + pad
         cam_pos      = center + viewDir * distance        # absolute 3-vector
 
@@ -1048,4 +1053,3 @@ class HierarchyView(Scene):
     
 
     
-

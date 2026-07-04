@@ -1,6 +1,9 @@
 import numpy as np
 from numpy.linalg import eigh, norm
-import global_names as gn
+try:
+    from . import global_names as gn
+except ImportError:
+    import global_names as gn
 from typing import List, Tuple, Union
 import warnings
 class Event:
@@ -91,15 +94,30 @@ class Halo:
     Core attributes (id, pos, redshift) are required.
     Optional fields (e.g., radius, mass, velocity) are stored in self.fields.
     """
-    def __init__(self, hid, pos, redshift, **opt_fields):
+    def __init__(self, hid, pos, redshift, time=None, alive=None, **opt_fields):
         self.hid = hid
         self.pos = np.asarray(pos) # positions are expected to be comoving
         if len(self.pos.shape) != 2 or self.pos.shape[1] != 3:
             raise ValueError(f"position needs to have shape (n, 3), has {self.pos.shape}")
         self.z = redshift
-        self.alive = np.all(self.pos > 0, axis = 1)
         nsnaps = len(self.z)
+        if time is None:
+            self.time = np.arange(nsnaps, dtype=float)
+            self._has_explicit_time = False
+        else:
+            self.time = np.asarray(time, dtype=float)
+            self._has_explicit_time = True
+            if self.time.shape != (nsnaps,):
+                raise ValueError(f"time must have shape ({nsnaps},), got {self.time.shape}")
+        if alive is None:
+            self.alive = np.all(self.pos > 0, axis = 1)
+        else:
+            self.alive = np.asarray(alive, dtype=bool)
+            if self.alive.shape != (nsnaps,):
+                raise ValueError(f"alive must have shape ({nsnaps},), got {self.alive.shape}")
         snapshots = np.arange(nsnaps)
+        if not np.any(self.alive):
+            raise ValueError(f"halo {hid} is never alive")
         self._first = snapshots[self.alive][0]
         self._last = snapshots[self.alive][-1] + 1 # add one to make it exclusive
         self.fields = {}
@@ -256,6 +274,11 @@ class System:
         if not self.halos:
             raise ValueError("has no halos, cannot get redshift")
         return self.halos[0].z.copy()
+
+    def getTime(self):
+        if not self.halos:
+            raise ValueError("has no halos, cannot get time")
+        return self.halos[0].time.copy()
     # ---------- INTERNAL CONVENIENCE METHODS FOR SCENE CLASS  ----------
 
     def _checkKey(self, key_name):

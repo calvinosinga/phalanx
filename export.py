@@ -2,8 +2,12 @@ import json
 import os
 from collections import Counter
 from xml.etree.ElementTree import Element, SubElement, ElementTree
-from scenes import Scene
-import global_names as gn
+try:
+    from .scenes import Scene
+    from . import global_names as gn
+except ImportError:
+    from scenes import Scene
+    import global_names as gn
 import shutil
 
 
@@ -57,4 +61,3 @@ def export(scene : Scene, out_dir, delete_prev = True):
         json.dump(style, f, indent=2)
 
     return
-
