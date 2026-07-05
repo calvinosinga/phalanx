@@ -181,16 +181,23 @@ class Halo:
             mask = snap_mask & alv
         else:
             mask = alv
-        
+
+        pos = self.getPos()
+        finite_pos = np.all(np.isfinite(pos), axis=1)
+        mask = mask & finite_pos
         if not np.any(mask):
             return np.array([np.inf] * 3), np.array([-np.inf] * 3)
-        pos = self.getPos()
         mins = pos[mask, :].min(axis = 0)
         maxs = pos[mask, :].max(axis = 0)
         
         if self.hasField(gn.RADIUS):
-            max_r = np.max(self.radius[snap_slc])
-            return mins - max_r, maxs + max_r
+            radius = np.asarray(self.radius)
+            finite_radius = np.isfinite(radius)
+            radius_mask = mask & finite_radius
+            if np.any(radius_mask):
+                max_r = np.max(radius[radius_mask])
+                if max_r > 0:
+                    return mins - max_r, maxs + max_r
         return mins, maxs
     # --- Property Accessors for Common Fields --- #
 
@@ -302,13 +309,15 @@ class System:
             raise Exception("Cannot calculate view box without halos.")
         mins = np.full(3, np.inf)
         maxs = np.full(3, -np.inf)
-        if stop == -1:
-            snap_slc = slice
-        snap_slc = slice(start, stop)
+        snap_slc = slice(start, None if stop == -1 else stop)
         for h in self.halos:
             hmins, hmaxs = h._getRange(snap_slc)
+            if not (np.all(np.isfinite(hmins)) and np.all(np.isfinite(hmaxs))):
+                continue
             mins = np.minimum(mins, hmins)
             maxs = np.maximum(maxs, hmaxs)
+        if not (np.all(np.isfinite(mins)) and np.all(np.isfinite(maxs))):
+            raise RuntimeError(f"System has no finite halo positions in snapshot range {start}:{stop}")
         return mins, maxs
 
     def _findOptAxis(self):
@@ -328,12 +337,17 @@ class System:
         # 1. Collect every valid position from every halo
         pos_chunks = []
         for halo in self.halos:
-            pos_chunks.append(halo.getPos()[halo.getAlive()])
+            pos = halo.getPos()
+            mask = halo.getAlive() & np.all(np.isfinite(pos), axis=1)
+            if np.any(mask):
+                pos_chunks.append(pos[mask])
 
         if not pos_chunks:
             raise RuntimeError("System has no positions to analyze")
 
         pts = np.concatenate(pos_chunks, axis=0)
+        if pts.shape[0] < 2:
+            return np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0])
         pts -= pts.mean(axis=0)            # centre on the mean
 
         # 2. PCA via covariance eigen-decomposition

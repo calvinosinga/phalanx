@@ -372,6 +372,11 @@ class Scene:
 
         # 2) Gather the eight AABB corners ------------------------------------
         mins, maxs = self.getViewBox()                   # world-axis AABB
+        if not (np.all(np.isfinite(mins)) and np.all(np.isfinite(maxs))):
+            raise RuntimeError(
+                f"Cannot auto-place camera for snapshots {self.start}:{self.stop}: "
+                "view box contains non-finite values."
+            )
         corners = np.array([[x, y, z]                    # 8 combinations
                             for x in (mins[0], maxs[0])
                             for y in (mins[1], maxs[1])
@@ -392,6 +397,19 @@ class Scene:
         depth_extent = np.ptp(np.dot(corners - center, viewDir))
         distance     = depth_extent / 2.0 + pad
         cam_pos      = center + viewDir * distance        # absolute 3-vector
+        camera_values = np.concatenate(
+            [
+                np.asarray(center, dtype=float),
+                np.asarray(cam_pos, dtype=float),
+                np.asarray(viewUp, dtype=float),
+                np.asarray([parallel_scale, width, height], dtype=float),
+            ]
+        )
+        if not np.all(np.isfinite(camera_values)):
+            raise RuntimeError(
+                f"Cannot auto-place camera for snapshots {self.start}:{self.stop}: "
+                "computed camera contains non-finite values."
+            )
 
         # 4) Commit camera & view size ----------------------------------------
         if gn.CAM_FOC not in self.render_props or overwrite:
