@@ -929,6 +929,7 @@ class SubhaloView(MultiView):
         arrows = super().addParentArrows(self.pov.hid, pid_key)
         for arr in arrows:
             arr.setStyle(style)
+        return arrows
 
     # --- Methods for applying styles to Traj ---
     def showTjys(self, show_sub = True, id_label = False):
