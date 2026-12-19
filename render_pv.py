@@ -1,11 +1,109 @@
 import os
+import shutil
+import json
 try:
     from . import global_names as gn
 except ImportError:
     import global_names as gn
 import glob
 import numpy as np
-def main(scene_dir, verbose = 1):
+
+
+FRAME_MANIFEST = "frame_manifest.json"
+INSET_DIRNAME = "inset"
+INSET_METADATA = "metadata.json"
+
+
+def _read_json(path):
+    with open(path) as handle:
+        return json.load(handle)
+
+
+def _load_frame_manifest(scene_dir):
+    path = os.path.join(scene_dir, FRAME_MANIFEST)
+    if not os.path.exists(path):
+        return None
+    data = _read_json(path)
+    timesteps = data.get("timesteps")
+    if not isinstance(timesteps, list) or not timesteps:
+        raise ValueError(f"Invalid frame manifest at {path}: expected a non-empty timesteps list")
+    return [float(value) for value in timesteps]
+
+
+def _validate_timestep_manifest(actual, expected):
+    if expected is None:
+        return
+    actual = np.asarray(actual, dtype=float)
+    expected = np.asarray(expected, dtype=float)
+    if actual.shape != expected.shape or not np.allclose(actual, expected, rtol=0.0, atol=1.0e-10):
+        raise ValueError(
+            "ParaView timestep union does not match the exported frame manifest: "
+            f"ParaView={actual.tolist()}, manifest={expected.tolist()}"
+        )
+
+
+def _load_inset_metadata(scene_dir):
+    path = os.path.join(scene_dir, INSET_DIRNAME, INSET_METADATA)
+    if not os.path.exists(path):
+        return None
+    data = _read_json(path)
+    required = {"frame_count", "location", "padding", "size", "timesteps"}
+    missing = required.difference(data)
+    if missing:
+        raise ValueError(f"Invalid inset metadata at {path}: missing {sorted(missing)}")
+    return data
+
+
+def _frame_indices(directory):
+    indices = []
+    for path in glob.glob(os.path.join(directory, "frame_*.png")):
+        stem = os.path.splitext(os.path.basename(path))[0]
+        suffix = stem.removeprefix("frame_")
+        if suffix.isdigit():
+            indices.append(int(suffix))
+    return sorted(indices)
+
+
+def _validate_frame_sequence(directory, expected_count, label):
+    expected = list(range(int(expected_count)))
+    actual = _frame_indices(directory)
+    if actual != expected:
+        raise ValueError(
+            f"{label} frame sequence in {directory} is not contiguous: "
+            f"expected {expected}, found {actual}"
+        )
+
+
+def _overlay_position(location, padding):
+    positions = {
+        "upper_left": (str(padding), str(padding)),
+        "upper_right": (f"W-w-{padding}", str(padding)),
+        "lower_left": (str(padding), f"H-h-{padding}"),
+        "lower_right": (f"W-w-{padding}", f"H-h-{padding}"),
+    }
+    if location not in positions:
+        raise ValueError(f"Unsupported inset location {location!r}")
+    return positions[location]
+
+
+def _ffmpeg_command(scene_dir, fps, movie_out, inset_metadata=None):
+    frames_pattern = os.path.join(scene_dir, "frames", "frame_%04d.png")
+    command = ["ffmpeg", "-y", "-framerate", str(fps), "-i", frames_pattern]
+    if inset_metadata is not None:
+        inset_pattern = os.path.join(scene_dir, INSET_DIRNAME, "frame_%04d.png")
+        command.extend(["-framerate", str(fps), "-i", inset_pattern])
+        x, y = _overlay_position(inset_metadata["location"], int(inset_metadata["padding"]))
+        command.extend([
+            "-filter_complex",
+            f"[0:v][1:v]overlay=x={x}:y={y}:format=auto[v]",
+            "-map",
+            "[v]",
+        ])
+    command.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", movie_out])
+    return command
+
+
+def main(scene_dir, state_path=None, verbose = 1):
     import paraview.simple as pvs
     import xml.etree.ElementTree as ET
     import json
@@ -126,18 +224,28 @@ def main(scene_dir, verbose = 1):
             })
         return actors
 
-    def _make_graphic_label_actors(view, styles, color_fallback=[1,1,1]):
+    def _make_graphic_label_actors(
+        view,
+        styles,
+        font_size=16,
+        color_fallback=[1,1,1],
+    ):
         """
         Creates stacked labels (bottom-right) for any graphic that has gn.LABEL in style.
         Returns list of dicts {'src': textSource, 'series': list_or_none}.
         """
         # Collect candidates
         items = []
+        seen_labels = set()
         for name, st in styles.items():
             if name == gn.SCENE_KEY:
                 continue
             if gn.LABEL in st:
                 label = st[gn.LABEL]
+                label_key = tuple(label) if isinstance(label, list) else label
+                if label_key in seen_labels:
+                    continue
+                seen_labels.add(label_key)
                 color = st.get(gn.COLOR, color_fallback)
                 items.append((name, label, color))
 
@@ -150,7 +258,7 @@ def main(scene_dir, verbose = 1):
             disp.WindowLocation = "Any Location"
             disp.Position = pos
             disp.Color = color
-            disp.FontSize = 16
+            disp.FontSize = int(font_size)
             actors.append({
                 "src": t,
                 "series": label if isinstance(label, list) else None
@@ -227,7 +335,11 @@ def main(scene_dir, verbose = 1):
     annotations = scene_style.get(gn.TEXT, [])
 
     text_actors = _make_scene_text_actors(view, annotations)
-    grph_label_actors = _make_graphic_label_actors(view, styles)
+    grph_label_actors = _make_graphic_label_actors(
+        view,
+        styles,
+        font_size=scene_style.get(gn.LEGEND_FONT_SIZE, 16),
+    )
     start_idx = int(scene_style[gn.START])
     stop_idx = int(scene_style[gn.STOP])
 
@@ -324,6 +436,7 @@ def main(scene_dir, verbose = 1):
         times = list(getattr(tk, "TimestepValues", []))
         if not times:
             times = [t0]  # fallback if empty
+        _validate_timestep_manifest(times, _load_frame_manifest(scene_dir))
         frame_times = times
         num_frames = len(frame_times)
 
@@ -334,6 +447,8 @@ def main(scene_dir, verbose = 1):
 
     # Prepare frames dir
     frames_dir = os.path.join(scene_dir, 'frames')
+    if os.path.exists(frames_dir):
+        shutil.rmtree(frames_dir)
     os.makedirs(frames_dir, exist_ok=True)
     for i, t in enumerate(frame_times):
         tk.Time = float(t)
@@ -357,9 +472,10 @@ def main(scene_dir, verbose = 1):
     if verbose:
         print("saving state to pvsm")
     
-    pvsm_path = os.path.join(scene_dir, "scene.pvsm")
+    pvsm_path = state_path or os.path.join(scene_dir, "scene.pvsm")
+    os.makedirs(os.path.dirname(os.path.abspath(pvsm_path)), exist_ok=True)
 
-    # save the state to scene_dir
+    # Save the state beside the durable artifacts when an explicit path is given.
     pvs.SaveState(pvsm_path)
 
     return
@@ -367,7 +483,7 @@ def main(scene_dir, verbose = 1):
 
 
 
-def render(scene_dir, fps, cleanup_frames = True, verbose = 1):
+def render(scene_dir, fps, cleanup_frames=True, verbose=1, movie_path=None, state_path=None):
     import subprocess
     frames_dir = os.path.join(scene_dir, 'frames')
 
@@ -377,8 +493,10 @@ def render(scene_dir, fps, cleanup_frames = True, verbose = 1):
     pvpython_cmd = [
         "pvpython",
         this_script,
-        scene_dir
+        scene_dir,
     ]
+    if state_path is not None:
+        pvpython_cmd.append(state_path)
     try:
         subprocess.run(pvpython_cmd, check=True)
     except FileNotFoundError:
@@ -389,17 +507,24 @@ def render(scene_dir, fps, cleanup_frames = True, verbose = 1):
         return
     
     # 2. Assemble PNGs into a movie with ffmpeg
-    png_pattern = os.path.join(frames_dir, "frame_%04d.png")
-    movie_out = os.path.join(scene_dir, "scene.mp4")
-    ffmpeg_cmd = [
-        "ffmpeg",
-        "-y",
-        "-framerate", str(fps),
-        "-i", png_pattern,
-        "-c:v", "libx264",
-        "-pix_fmt", "yuv420p",
-        movie_out
-    ]
+    movie_out = movie_path or os.path.join(scene_dir, "scene.mp4")
+    os.makedirs(os.path.dirname(os.path.abspath(movie_out)), exist_ok=True)
+    manifest = _load_frame_manifest(scene_dir)
+    inset_metadata = _load_inset_metadata(scene_dir)
+    expected_count = len(manifest) if manifest is not None else len(_frame_indices(frames_dir))
+    _validate_frame_sequence(frames_dir, expected_count, "ParaView")
+    if inset_metadata is not None:
+        inset_count = int(inset_metadata["frame_count"])
+        if inset_count != expected_count:
+            raise ValueError(
+                f"Inset frame count {inset_count} does not match ParaView frame count {expected_count}"
+            )
+        if manifest is not None:
+            _validate_timestep_manifest(inset_metadata["timesteps"], manifest)
+        _validate_frame_sequence(
+            os.path.join(scene_dir, INSET_DIRNAME), inset_count, "inset"
+        )
+    ffmpeg_cmd = _ffmpeg_command(scene_dir, fps, movie_out, inset_metadata)
     if verbose:
         print("Calling ffmpeg to assemble movie...")
     try:
@@ -412,12 +537,18 @@ def render(scene_dir, fps, cleanup_frames = True, verbose = 1):
 
     # 3. Optionally clean up PNG frames
     if cleanup_frames:
-        import shutil
         try:
             shutil.rmtree(frames_dir)
-            print("Frame images cleaned up.")
         except Exception as e:
-            print(f"Could not clean up frames: {e}")
+            print(f"Could not clean up frames in {frames_dir}: {e}")
+        if inset_metadata is not None:
+            inset_dir = os.path.join(scene_dir, INSET_DIRNAME)
+            for frame_path in glob.glob(os.path.join(inset_dir, "frame_*.png")):
+                try:
+                    os.remove(frame_path)
+                except Exception as e:
+                    print(f"Could not clean up inset frame {frame_path}: {e}")
+        print("Frame images cleaned up.")
     
     return
 
@@ -426,4 +557,4 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Usage: pvpython render.py /path/to/exported_scene")
     else:
-        main(sys.argv[1])
+        main(sys.argv[1], state_path=sys.argv[2] if len(sys.argv) > 2 else None)

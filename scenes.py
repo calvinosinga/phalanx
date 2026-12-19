@@ -1,19 +1,22 @@
 try:
     from .graphics import Graphic, Sphere, Line, Marker, Arrow
-    from .containers import Halo, Peri, System, Event
+    from .containers import CoordinateFrame, Halo, Peri, System, Event
+    from .specs import CameraSpec, Timeline
     from . import global_names as gn
 except ImportError:
     from graphics import Graphic, Sphere, Line, Marker, Arrow
-    from containers import Halo, Peri, System, Event
+    from containers import CoordinateFrame, Halo, Peri, System, Event
+    from specs import CameraSpec, Timeline
     import global_names as gn
-from typing import List, Union, Optional, Dict, Tuple
+from typing import Any, Hashable, List, Union, Optional, Dict, Mapping, Sequence, Tuple
 import numpy as np
 import copy
+import warnings
 
 def _toIterable(var):
-    if not isinstance(var, List):
-        return [var]
-    return var
+    if isinstance(var, (list, tuple, set, np.ndarray)):
+        return list(var)
+    return [var]
 
 class Scene:
     """
@@ -25,8 +28,7 @@ class Scene:
             raise ValueError("system has no halos, nothing to show")
         self.sys = copy.deepcopy(system)
         self.graphics : List[Graphic] = []
-        self.start = 0
-        self.stop = len(self.sys.halos[0].pos)  # exclusive
+        self.timeline = Timeline.from_system(self.sys)
 
         # settings for how to display graphics
         self.units = gn._DEF_UNITS
@@ -34,17 +36,28 @@ class Scene:
         # halo death
         self.rm_graphics = False  
 
-        # camera properties and defaults
-        self.render_props = {}
+        # typed render state; dictionaries are created only for serialization
+        self.camera = CameraSpec(parallel_projection=True)
+        self.background_color = (0.0, 0.0, 0.0)
         self.setBackgroundColor((0, 0, 0)) # want black background for almost all scenes
-        self.setCameraParallelProjection(True) # almost always don't want perspective projection
 
         # text/legend display properties
         self.texts = []
+        self.legend_font_size = 16
+        self._inset = None
+        self._is_interpolated = False
         return
 
 
     # --- Scene Property Methods ---
+    @property
+    def start(self):
+        return self.timeline.start
+
+    @property
+    def stop(self):
+        return self.timeline.stop
+
     def setAnimSnap(self, start, stop):
         """
         the snapshots the animation will show
@@ -55,9 +68,22 @@ class Scene:
         Returns:
             _type_: _description_
         """
-        self.start = start
-        self.stop = stop
+        self.timeline = Timeline.from_system(self.sys, start, stop)
         return
+
+    def setAnimToUnionLifetime(self, halo_ids=None):
+        """Animate the union of the selected halo lifetimes."""
+        halos = (
+            self.sys.halos
+            if halo_ids is None
+            else [self.sys.getHalo(int(hid)) for hid in halo_ids]
+        )
+        if not halos:
+            raise ValueError("at least one halo is required for a union lifetime")
+        self.setAnimSnap(
+            min(halo._first for halo in halos),
+            max(halo._last for halo in halos),
+        )
     
     # ---------------------------
     # Serialization to style.json
@@ -70,9 +96,11 @@ class Scene:
         props = {
             "start": int(self.start),
             "stop": int(self.stop),
+            gn.BACKGROUND_COLOR: self.background_color,
+            gn.LEGEND_FONT_SIZE: self.legend_font_size,
+            "coordinate_frame": self.getCoordinateFrame().to_dict(),
         }
-        rprops = copy.deepcopy(self.render_props)
-        props.update(rprops)
+        props.update(self.camera.to_render_props())
         
         # turn scene properties into lists
         for k,v in props.items():
@@ -86,6 +114,16 @@ class Scene:
     # ---------------------------
     # Overlays / legend API
     # ---------------------------
+    def setLegendFontSize(self, font_size: int) -> None:
+        """Set the scene-wide font size for graphic labels in the legend."""
+        if isinstance(font_size, (bool, np.bool_)) or not isinstance(
+            font_size, (int, np.integer)
+        ):
+            raise TypeError("legend font size must be an integer")
+        if font_size <= 0:
+            raise ValueError("legend font size must be positive")
+        self.legend_font_size = int(font_size)
+
     def showRedshift(self,
                      fmt: str = 'z = %.2f',
                      color: tuple = (1.0, 1.0, 1.0),
@@ -133,6 +171,69 @@ class Scene:
             "position": list(position),
         })
 
+    def addInset(self, draw, *, size=(360, 240), location="lower_right", padding=24) -> None:
+        """Add the scene's single frame-aligned Matplotlib inset."""
+        if self._is_interpolated:
+            raise ValueError("2D insets are not compatible with interpolated scenes")
+        if self._inset is not None:
+            raise ValueError("phalanx currently supports only one inset per scene")
+        try:
+            from .insets import InsetSpec
+        except ImportError:
+            from insets import InsetSpec
+
+        self._inset = InsetSpec(draw=draw, size=size, location=location, padding=padding)
+
+    def addHistoryInset(
+        self,
+        y,
+        x=None,
+        *,
+        title=None,
+        xlabel=None,
+        ylabel=None,
+        xscale="linear",
+        yscale="linear",
+        xlim=None,
+        ylim=None,
+        xticks=None,
+        yticks=None,
+        grid=True,
+        line_kwargs=None,
+        marker_kwargs=None,
+        size=(360, 240),
+        location="lower_right",
+        padding=24,
+    ) -> None:
+        """Add a cumulative history trace with fixed limits and ticks."""
+        try:
+            from .insets import HistoryInset
+        except ImportError:
+            from insets import HistoryInset
+
+        draw = HistoryInset(
+            self,
+            y,
+            x,
+            title=title,
+            xlabel=xlabel,
+            ylabel=ylabel,
+            xscale=xscale,
+            yscale=yscale,
+            xlim=xlim,
+            ylim=ylim,
+            xticks=xticks,
+            yticks=yticks,
+            grid=grid,
+            line_kwargs=line_kwargs,
+            marker_kwargs=marker_kwargs,
+        )
+        self.addInset(draw, size=size, location=location, padding=padding)
+
+    def getInset(self):
+        """Return the configured inset specification, if any."""
+        return self._inset
+
     # ---------------------------
     # Per-graphic labels from halo fields
     # ---------------------------
@@ -167,6 +268,66 @@ class Scene:
 
     # --- Basic camera controls ---
 
+    def getCoordinateFrame(self) -> CoordinateFrame:
+        """Return the system frame expressed using this scene's scaling."""
+        scaling = "physical" if self.units == "phy" else "comoving"
+        return self.sys.coordinate_frame.with_scaling(scaling)
+
+    def align_camera_to(
+        self,
+        reference: "Scene",
+        *,
+        on_coordinate_mismatch: str = "warn",
+    ) -> None:
+        """Use another scene's camera after validating frame synchronization."""
+        policies = {"error", "warn", "ignore"}
+        if on_coordinate_mismatch not in policies:
+            raise ValueError(
+                "on_coordinate_mismatch must be one of "
+                f"{sorted(policies)}, got {on_coordinate_mismatch!r}"
+            )
+        if not isinstance(reference, Scene):
+            raise TypeError(
+                "camera reference must be a Scene, "
+                f"got {type(reference).__name__}"
+            )
+        missing = reference.camera.missing_required()
+        if missing:
+            raise ValueError(
+                "reference scene camera is not fully configured; "
+                f"missing {list(missing)}"
+            )
+
+        reference.timeline.assert_same_frames(self.timeline)
+        differences = reference.getCoordinateFrame().differences(
+            self.getCoordinateFrame()
+        )
+        if differences and on_coordinate_mismatch != "ignore":
+            details = ", ".join(
+                f"{key}: {left!r} != {right!r}"
+                for key, (left, right) in differences.items()
+            )
+            message = f"coordinate frames do not match ({details})"
+            if on_coordinate_mismatch == "error":
+                raise ValueError(message)
+            warnings.warn(message, UserWarning, stacklevel=2)
+        self.camera = reference.camera.copy()
+
+    @staticmethod
+    def align_cameras(
+        reference: "Scene",
+        *targets: "Scene",
+        on_coordinate_mismatch: str = "warn",
+    ) -> None:
+        """Align one or more target scenes to a reference camera."""
+        if not isinstance(reference, Scene):
+            raise TypeError("camera reference must be a Scene")
+        for target in targets:
+            target.align_camera_to(
+                reference,
+                on_coordinate_mismatch=on_coordinate_mismatch,
+            )
+
     def setBackgroundColor(self, color):
         """
         Set the scene background color.
@@ -174,7 +335,7 @@ class Scene:
         """
         if (isinstance(color, (tuple, list)) and len(color) == 3 
             and all(isinstance(c, (int, float)) and 0 <= c <= 1 for c in color)):
-            self.render_props[gn.BACKGROUND_COLOR] = tuple(float(c) for c in color)
+            self.background_color = tuple(float(c) for c in color)
         else:
             raise ValueError("Background color must be a tuple/list of 3 floats in [0,1].")
         return
@@ -185,7 +346,7 @@ class Scene:
           - static: np.ndarray of shape (3,), or list/tuple of length 3
           - dynamic: np.ndarray of shape (N, 4) [[t, x, y, z], ...],
                      or list of lists with 4 numbers each
-        Stores a NumPy array in render_props[gn.CAM_POS].
+        Stores a NumPy array in the scene's CameraSpec.
         """
         key = gn.CAM_POS
 
@@ -209,7 +370,7 @@ class Scene:
         else:
             raise TypeError("Unsupported type for camera position.")
 
-        self.render_props[key] = arr
+        self.camera.position = arr.copy()
 
     def setCameraFocusPoint(self, foc: np.ndarray) -> None:
         """
@@ -237,7 +398,7 @@ class Scene:
         else:
             raise TypeError("Unsupported type for camera focus.")
 
-        self.render_props[key] = arr
+        self.camera.focus = arr.copy()
 
     def setCameraViewUp(self, up : np.ndarray) -> None:
         """
@@ -265,7 +426,7 @@ class Scene:
         else:
             raise TypeError("Unsupported type for camera view-up.")
 
-        self.render_props[key] = arr
+        self.camera.view_up = arr.copy()
 
     def setCameraParallelScale(self, scale: np.ndarray) -> None:
         """
@@ -295,7 +456,7 @@ class Scene:
         else:
             raise TypeError("Unsupported type for parallel scale.")
 
-        self.render_props[key] = arr
+        self.camera.parallel_scale = arr.copy()
 
     def setCameraViewAngle(self, angle: np.ndarray) -> None:
         """
@@ -326,32 +487,22 @@ class Scene:
         else:
             raise TypeError("Unsupported type for view angle.")
 
-        self.render_props[key] = arr
+        self.camera.view_angle = arr.copy()
 
     def setCameraParallelProjection(self, flag):
         """
         Set camera projection mode: True (parallel) or False (perspective).
         """
         if isinstance(flag, bool):
-            self.render_props[gn.CAM_PROJ] = flag
+            self.camera.parallel_projection = flag
         else:
             raise ValueError("Camera parallel projection must be a boolean.")
         return
     
-    # def setInterpolation(self, interp_type: str, interp_step : int = 2) -> None:
-    #     """
-    #     Set interpolation mode used by camera keyframes in ParaView.
-    #     e.g., "Linear" (default), "Spline", "Step", etc.
-    #     """
-    #     if interp_type not in gn.ALLOWED_INTERP_TYPES:
-    #         raise ValueError(f"{interp_type} not in compatible interpolation types {gn.ALLOWED_INTERP_TYPES}")
-    #     self.render_props[gn.INTERP_TYPE] = interp_type
-    #     self.render_props[gn.INTERP_STEP] = str(interp_step)
-
     def setViewSize(self, size):
         if (isinstance(size, (tuple, list)) and len(size) == 2
                 and all(isinstance(x, (int, float)) for x in size)):
-            self.render_props[gn.VIEW_SIZE] = size
+            self.camera.view_size = tuple(float(value) for value in size)
         else:
             raise ValueError("View size must be tuple/list of 2 numbers.")
 
@@ -412,15 +563,15 @@ class Scene:
             )
 
         # 4) Commit camera & view size ----------------------------------------
-        if gn.CAM_FOC not in self.render_props or overwrite:
+        if self.camera.focus is None or overwrite:
             self.setCameraFocusPoint(tuple(center))
-        if gn.CAM_POS not in self.render_props or overwrite:
+        if self.camera.position is None or overwrite:
             self.setCameraPosition(tuple(cam_pos))
-        if gn.CAM_UP not in self.render_props or overwrite:
+        if self.camera.view_up is None or overwrite:
             self.setCameraViewUp(tuple(viewUp))
-        if gn.CAM_ZOOM not in self.render_props or overwrite:
+        if self.camera.parallel_scale is None or overwrite:
             self.setCameraParallelScale(parallel_scale)
-        if gn.VIEW_SIZE not in self.render_props or overwrite:
+        if self.camera.view_size is None or overwrite:
             self.setViewSize((width, height))
 
 
@@ -470,6 +621,15 @@ class Scene:
         sphere = Sphere(halo)
         self.addGraphic(sphere)
         return sphere
+
+    def showBoundaries(self, halo_ids):
+        """Show translucent spherical boundaries for selected halos."""
+        spheres = []
+        for halo_id in _toIterable(halo_ids):
+            sphere = self.addSphere(halo_id)
+            sphere.setOpacity(0.1)
+            spheres.append(sphere)
+        return spheres
     
 
     def addSegment(self, halo_id, start, stop):
@@ -480,6 +640,158 @@ class Scene:
         seg.setName(f"{seg.getName()}_{start}_{stop}")
         self.addGraphic(seg)
         return seg
+
+    def showTjyByState(
+        self,
+        halo_id: int,
+        states: Sequence[Hashable],
+        styles: Mapping[Hashable, Mapping[str, Any]],
+        *,
+        name_prefix: str = "state",
+    ) -> List[Graphic]:
+        """Draw a halo trajectory as snapshot-aligned categorical segments.
+
+        Only snapshots inside the scene range where the halo is alive are
+        considered. Adjacent line segments share their boundary point so the
+        trajectory remains continuous, while gaps in the halo's alive mask are
+        never bridged.
+        """
+        halo = self.sys.getHalo(halo_id)
+        if isinstance(states, np.ndarray) and states.ndim != 1:
+            raise ValueError("states must be a one-dimensional category array")
+        try:
+            state_values = list(states)
+        except TypeError as exc:
+            raise ValueError("states must be a one-dimensional category array") from exc
+        if len(state_values) != len(halo.z):
+            raise ValueError(
+                f"states must have one entry per snapshot ({len(halo.z)}), "
+                f"got {len(state_values)}"
+            )
+
+        window = np.zeros(len(halo.z), dtype=bool)
+        window[max(0, self.start):min(len(window), self.stop)] = True
+        visible_snaps = np.flatnonzero(window & halo.getAlive())
+        if visible_snaps.size == 0:
+            return []
+
+        for snap in visible_snaps:
+            category = state_values[int(snap)]
+            try:
+                hash(category)
+            except TypeError as exc:
+                raise ValueError(
+                    f"state at snapshot {snap} is not a hashable scalar category"
+                ) from exc
+            if category not in styles:
+                raise ValueError(
+                    f"no style is defined for trajectory state {category!r} "
+                    f"at snapshot {snap}"
+                )
+
+        runs = []
+        run_start = int(visible_snaps[0])
+        previous_snap = run_start
+        run_category = state_values[run_start]
+        for snap_value in visible_snaps[1:]:
+            snap = int(snap_value)
+            category = state_values[snap]
+            if snap != previous_snap + 1 or category != run_category:
+                runs.append((run_start, previous_snap + 1, run_category))
+                run_start = snap
+                run_category = category
+            previous_snap = snap
+        runs.append((run_start, previous_snap + 1, run_category))
+
+        existing_names = {graphic.getName() for graphic in self.graphics}
+
+        def unique_name(base: str) -> str:
+            name = base
+            suffix = 1
+            while name in existing_names:
+                name = f"{base}_{suffix}"
+                suffix += 1
+            existing_names.add(name)
+            return name
+
+        def category_name(category: Hashable) -> str:
+            cleaned = "".join(
+                char if char.isalnum() else "_" for char in str(category)
+            ).strip("_")
+            return cleaned or "category"
+
+        created = []
+        safe_prefix = category_name(name_prefix)
+        previous_extended_forward = False
+        for run_idx, (start, stop, category) in enumerate(runs):
+            style = dict(styles[category])
+            name_stub = (
+                f"{halo_id}_{safe_prefix}_{category_name(category)}_{run_idx}"
+            )
+            previous_is_adjacent = run_idx > 0 and runs[run_idx - 1][1] == start
+            next_is_adjacent = (
+                run_idx + 1 < len(runs) and runs[run_idx + 1][0] == stop
+            )
+            tjy_start = (
+                start - 1
+                if previous_is_adjacent and not previous_extended_forward
+                else start
+            )
+            tjy_stop = stop
+            extended_forward = False
+            if tjy_stop - tjy_start == 1 and next_is_adjacent:
+                # A single point has no drawable line geometry. Give a
+                # boundary singleton the outgoing edge; the following run
+                # starts at the shared endpoint so the edge is not duplicated.
+                tjy_stop += 1
+                extended_forward = True
+
+            if tjy_stop - tjy_start == 1:
+                # No adjacent alive snapshot exists, so drawing a line would
+                # bridge a genuine lifetime gap. Preserve the isolated state
+                # as a point instead.
+                event = Event(start, f"{safe_prefix}_{category_name(category)}")
+                marker = Marker(
+                    halo,
+                    event,
+                    name=unique_name(f"marker_{name_stub}"),
+                )
+                marker_style = {
+                    key: value
+                    for key, value in style.items()
+                    if key in {gn.COLOR, gn.OPACITY, gn.LABEL, gn.SHAPE}
+                }
+                marker_style.setdefault(gn.SHAPE, "sphere")
+                marker.setStyle(marker_style)
+                marker.setSize(style.get(gn.SIZE, self._getDefaultPointSize()))
+                marker.setDisplaySnaps(start, self.stop)
+                self.addGraphic(marker)
+                created.append(marker)
+                previous_extended_forward = False
+                continue
+
+            line = Line(halo, name=unique_name(f"line_{name_stub}"))
+            line.setTjySnaps(tjy_start, tjy_stop)
+            line.setDisplaySnaps(start, self.stop)
+            line_style = {
+                key: value
+                for key, value in style.items()
+                if key in {
+                    gn.COLOR,
+                    gn.OPACITY,
+                    gn.LABEL,
+                    gn.LSTYLE,
+                    gn.LWIDTH,
+                }
+            }
+            line.setStyle(line_style)
+            if gn.SHOW_POINTS in style:
+                line.setShowPoints(style[gn.SHOW_POINTS])
+            self.addGraphic(line)
+            created.append(line)
+            previous_extended_forward = extended_forward
+
+        return created
     
     def addParentArrows(self, halo_id, pid_key = gn.UPID) -> List[Arrow]:
         halo = self.sys.getHalo(halo_id)
@@ -550,8 +862,8 @@ class HostView(Scene):
     special treatment to the host.
     """
     def __init__(self, system : System, pov_id : int): # also allow pov to be halo object
-        self.pov = system.getHalo(pov_id)
         super().__init__(system)
+        self.pov = self.sys.getHalo(pov_id)
         self.setAnimSnap(self.pov._first, self.pov._last)
         self.sys.setHaloOrigin(self.pov.hid)
         return
@@ -600,291 +912,93 @@ class HostView(Scene):
         if alt_sub_color is None:
             alt_sub_color = (1.0, 0.75, 0.79) # pink
 
-        ghost_style = {gn.LSTYLE: 'dashed'}
-
         pov_id = self.pov.hid
-
         for hid in self.sys.hids:
-            # don't draw tjy for pov halo
             if hid == pov_id:
                 continue
 
             halo = self.sys.getHalo(hid)
-            alive_mask = halo.getAlive()
-            snaps = np.arange(self.start, self.stop)
-            alive_range = alive_mask[self.start:self.stop]
-            relevant_snaps = snaps[alive_range]
-            if relevant_snaps.size == 0:
-                continue
-
-            pid = halo.pid[self.start:self.stop][alive_range]
-            status = halo.status[self.start:self.stop][alive_range]
-
-            # Determine the main category and ghost overlay for each frame
-            def get_category(pid_val):
+            categories = np.empty(len(halo.z), dtype=object)
+            for snap, pid_val in enumerate(halo.pid):
                 if pid_val == -1:
-                    return 'host'
+                    category = "host"
                 elif pid_val == pov_id:
-                    return 'sub'
+                    category = "sub"
                 elif pid_val > 0:
-                    return 'alt_sub'
+                    category = "alt_sub"
                 else:
-                    return 'unknown'
+                    category = "unknown"
+                if do_ghost and halo.status[snap] >= 30:
+                    category += "_ghost"
+                categories[snap] = category
 
-            N = len(relevant_snaps)
-            categories = [get_category(pid[i]) for i in range(N)]
-            ghosts = [do_ghost and status[i] >= 30 for i in range(N)]
+            colors = {
+                "host": host_color,
+                "sub": sub_color,
+                "alt_sub": alt_sub_color,
+                "unknown": (1, 1, 1),
+            }
+            styles = {}
+            for category, color in colors.items():
+                styles[category] = {gn.COLOR: color, gn.LABEL: category}
+                styles[f"{category}_ghost"] = {
+                    gn.COLOR: color,
+                    gn.LABEL: category,
+                    gn.LSTYLE: "dashed",
+                }
 
-            # Segment the trajectory by contiguous blocks of the same category and ghost flag
-
-            seg_starts = [max(halo._first, self.start)]
-            seg_cats = [(categories[0], ghosts[0])]
-            for i in range(1, N):
-                if (categories[i], ghosts[i]) != (categories[i-1], ghosts[i-1]):
-                    seg_starts.append(i + seg_starts[0])
-                    seg_cats.append((categories[i], ghosts[i]))
-            seg_starts.append(min(halo._last, self.stop))  # end
-            for i in range(len(seg_starts)-1):
-                if i == 0:
-                    start_snap = seg_starts[i]
-                else:
-                    start_snap = seg_starts[i] - 1
-                stop_snap = seg_starts[i+1]
-                seg_len = stop_snap - start_snap
-                seg_cat, seg_ghost = seg_cats[i]
-                # Pick color
-                if seg_cat == 'host':
-                    color = host_color
-                elif seg_cat == 'sub':
-                    color = sub_color
-                elif seg_cat == 'alt_sub':
-                    color = alt_sub_color
-                else:
-                    color = (1,1,1)
-
-                # Style dict
-                style = {}
-                style[gn.COLOR] = color
-                if seg_ghost:
-                    style.update(ghost_style)
-
-                
-                
-                # if it's the first segment *and* genuinely only one point, do a Marker
-                if seg_len == 1 and i == 0:
-
-                    # Add a Marker instead of a Line
-                    evt = Event(start_snap)
-                    m = Marker(halo, evt)
-                    m.setColor(color)
-                    m.setSize(self._getDefaultPointSize())
-                    m.setLabel(seg_cat)
-                    m.setShape('sphere')
-                    m.setName(f"marker_{hid}_{seg_cat}_{start_snap}")
-                    self.addGraphic(m)
-                else:
-                    segment = self.addSegment(hid, start_snap, stop_snap)
-
-                    segment.setColor(color)
-                    if seg_ghost:
-                        segment.setStyle(ghost_style)
+            graphics = self.showTjyByState(
+                int(hid),
+                categories,
+                styles,
+                name_prefix="status",
+            )
+            # Historically this helper only labeled singleton markers.
+            for graphic in graphics:
+                if isinstance(graphic, Line):
+                    graphic.styles.pop(gn.LABEL, None)
         return
    
 
 
-class TrackHost(Scene):
+class TrackHost(HostView):
+    """Host view whose camera follows the host trajectory."""
 
     def __init__(self, system, pov_id):
+        self.method = "cam"
         super().__init__(system, pov_id)
-        self.autoCam(overwrite = True)
-        alv = self.pov.getAlive()
-        pos = self.pov.getPos()
-        snaps = np.arange(len(alv))
-        times = snaps[alv]
-        pos = pos[alv]
-        los_ax = self.render_props[gn.CAM_UP]
-        offset_ax = np.array(los_ax) * self.sys.boxsize/2
-        offset = np.repeat(offset_ax.reshape(1, 3), times.size, axis = 0)
-        if gn._DEF_UNITS == 'com':
-            cam_foc = np.hstack((times.reshape(times.size, 1), pos))
-            cam_pos = cam_foc.copy()
-            cam_pos[:, 1:] += offset
-            self.setCameraPosition(cam_pos)
-            self.setCameraFocusPoint(cam_foc)
-        else:
-            pos /= (1 + self.pov.z[:, np.newaxis])
-            cam_foc = np.hstack((times.reshape(times.size, 1), pos))
-            cam_pos = cam_foc.copy()
-            cam_pos[:, 1:] += offset
-            self.setCameraPosition(cam_pos)
-            self.setCameraFocusPoint(cam_foc)
-    
-    
+        self.autoCam(overwrite=True)
+        self._update_camera_track()
+
+    def _update_camera_track(self):
+        alive = self.pov.getAlive()
+        snaps = np.arange(len(alive))[alive]
+        pos = self.pov.getPos()[alive]
+        if self.units == "phy":
+            pos = pos / (1 + self.pov.z[alive, np.newaxis])
+        view_up = np.asarray(self.camera.view_up, dtype=float)
+        if view_up.shape != (3,):
+            raise ValueError("TrackHost requires a static camera view-up vector")
+        offset = np.repeat(
+            (view_up * self.sys.boxsize / 2).reshape(1, 3),
+            snaps.size,
+            axis=0,
+        )
+        camera_focus = np.hstack((snaps.reshape(-1, 1), pos))
+        camera_position = camera_focus.copy()
+        camera_position[:, 1:] += offset
+        self.setCameraPosition(camera_position)
+        self.setCameraFocusPoint(camera_focus)
+
     def setUnits(self, utype):
         super().setUnits(utype)
-        # camera positions depend on unit type, so we have to adjust that too
-        if self.method == 'cam':
-            alv = self.pov.getAlive()
-            pos = self.pov.getPos()
-            snaps = np.arange(len(alv))
-            times = snaps[alv]
-            pos = pos[alv]
-            los_ax = self.render_props[gn.CAM_UP]
-            offset_ax = np.array(los_ax) * self.sys.boxsize/2
-            offset = np.repeat(offset_ax.reshape(1, 3), times.size, axis = 0)
-            if utype == 'com':
-                cam_foc = np.hstack((times.reshape(times.size, 1), pos))
-                cam_pos = cam_foc.copy()
-                cam_pos[:, 1:] += offset
-                self.setCameraPosition(cam_pos)
-                self.setCameraFocusPoint(cam_foc)
-            else:
-                pos /= (1 + self.pov.z[:, np.newaxis])
-                cam_foc = np.hstack((times.reshape(times.size, 1), pos))
-                cam_pos = cam_foc.copy()
-                cam_pos[:, 1:] += offset
-                self.setCameraPosition(cam_pos)
-                self.setCameraFocusPoint(cam_foc)
-        return
-    
-    def setCameraViewUp(self, up : np.ndarray) -> None:
-        """
-        static: (3,)
-        dynamic: (N,4) [[t, ux, uy, uz], ...]
-        """
-        key = gn.CAM_UP
+        if self.camera.view_up is not None:
+            self._update_camera_track()
 
-        if isinstance(up, np.ndarray):
-            if up.ndim == 1 and up.shape == (3,):
-                arr = up.astype(float, copy=False)
-            elif up.ndim == 2 and up.shape[1] == 4:
-                arr = up.astype(float, copy=False)
-            else:
-                raise ValueError("Camera view-up ndarray must be shape (3,) or (N,4).")
-        elif isinstance(up, (list, tuple)):
-            if len(up) == 3 and all(isinstance(v, (int, float)) for v in up):
-                arr = np.asarray(up, dtype=float)
-            elif len(up) > 0 and isinstance(up[0], (list, tuple)):
-                if not all(len(e) == 4 and all(isinstance(v, (int, float)) for v in e) for e in up):
-                    raise ValueError("Dynamic camera view-up must be [[t, ux, uy, uz], ...].")
-                arr = np.asarray(up, dtype=float)
-            else:
-                raise ValueError("Camera view-up must be (3,) or [[t, ux, uy, uz], ...].")
-        else:
-            raise TypeError("Unsupported type for camera view-up.")
-        self.render_props[key] = arr
-
-        # TODO: changing the cameraViewUp requires additional logic when in method 'cam', since
-        # the offsets we give to the camera position need to be along the line-of-sight.
-
-    
-class TjyComp(HostView):
-    """
-    For scenes where we want to compare the trajectories of two instances of the
-    same subhalo. We expect that these will be from the PoV of the host, so the
-    class inherits from HaloView.
-    """
-    def __init__(self, system : System, pov_id : int, pos_alt_key : str):
-        super().__init__(system, pov_id)
-        # we need to create duplicate halo containers for the alt positions
-        alt_halos = []
-        for h in self.sys.hids:
-            halo = self.sys.getHalo(h)
-            alt_pos = halo.getField(pos_alt_key)
-            alt_halos.append(Halo(h, alt_pos, halo.z, **halo.fields))
-        self.alt_sys = System(alt_halos, self.sys.boxsize)
-        self.alt_sys.setHaloOrigin(pov_id)
-        self.fid_style = {
-            gn.COLOR: (1, 0, 0)        }
-        self.alt_style = {
-            gn.COLOR: (0, 0, 1)
-        }
-        return
-    
-    # ------------------------------------------------------------------
-    # Style setters
-    # ------------------------------------------------------------------
-    def setFidStyle(
-        self,
-        color = None,
-        opacity = None,
-        lwidth = None,
-        lstyle = None,
-    ) -> None:
-        """Update the style used for **fiducial** trajectories."""
-        self._update_style_dict(self.fid_style, color, opacity, lwidth, lstyle)
-
-    def setAltStyle(
-        self,
-        color = None,
-        opacity = None,
-        lwidth = None,
-        lstyle = None,
-    ) -> None:
-        """Update the style used for **alternative** trajectories."""
-        self._update_style_dict(self.alt_style, color, opacity, lwidth, lstyle)
-
-    # ------------------------------------------------------------------
-    # Helper utilities
-    # ------------------------------------------------------------------
-    @staticmethod
-    def _update_style_dict(
-        sdict,
-        color,
-        opacity,
-        lwidth,
-        lstyle,
-    ) -> None:
-        """Validate and write the supplied kwargs into *sdict* in‐place."""
-        if color is not None:
-            if not (isinstance(color, (tuple, list)) and len(color) == 3):
-                raise ValueError("color must be a 3-tuple of floats in [0, 1]")
-            sdict[gn.COLOR] = tuple(float(c) for c in color)
-
-        if opacity is not None:
-            if not (0.0 <= opacity <= 1.0):
-                raise ValueError("opacity must be in the range [0, 1]")
-            sdict[gn.OPACITY] = float(opacity)
-
-        if lwidth is not None:
-            if lwidth <= 0:
-                raise ValueError("linewidth must be positive")
-            sdict[gn.LWIDTH] = float(lwidth)
-
-        if lstyle is not None:
-            if lstyle not in gn.ALLOWED_LINESTYLES:
-                raise ValueError(
-                    f"linestyle must be one of {gn.ALLOWED_LINESTYLES}"
-                )
-            sdict[gn.LSTYLE] = lstyle
-
-
-            
-    def showTjys(self):
-
-
-        for id_i in self.sys.hids:
-            if id_i == self.pov.hid:
-                continue
-            halo = self.sys.getHalo(id_i)
-            alt_halo = self.alt_sys.getHalo(id_i)
-            # create line
-            traj = Line(halo)
-            traj.setDisplaySnaps(halo._first, self.stop) 
-            traj.setStyle(self.fid_style)
-            self.addGraphic(traj)
-            
-            traj = Line(alt_halo)
-            traj.setDisplaySnaps(alt_halo._first, self.stop)
-            traj.setStyle(self.alt_style)
-            self.addGraphic(traj)
-        return
-
-    
-    def showTjyByStatus(self, host_color=None, sub_color=None, alt_sub_color=None, do_ghost=False):
-        raise NotImplementedError("function not defined in TjyComp")
-        
-
+    def setCameraViewUp(self, up: np.ndarray) -> None:
+        super().setCameraViewUp(up)
+        if hasattr(self, "pov") and self.method == "cam":
+            self._update_camera_track()
 
     
 class MultiView(Scene):
@@ -894,32 +1008,15 @@ class MultiView(Scene):
     """
     def __init__(self, system: System):
         super().__init__(system)
-        self.setUnits('com') # assume this will be in comoving units
-        # set origin to be around last CoM (remember _last is exclusive)
-        last_snap = 0
-        for h in self.sys.halos:
-            if h._last - 1 > last_snap:
-                last_snap = h._last - 1
-            
-        com = self.sys.getCoM(last_snap)
-        self.sys.setCustomOrigin(com)
 
         
-    def showBoundaries(self, halo_ids : Union[int, List[int]]):
-        halo_ids = _toIterable(halo_ids)
-        for hi in halo_ids:
-            sphere = self.addSphere(hi)
-            sphere.setOpacity(0.1)
-
-        return
-    
     def showTjys(self):
         for h in self.sys.halos:
             self.addTjy(h.hid)
         return
     
     
-class SubhaloView(MultiView):
+class SubhaloView(Scene):
     """
     For following relationships/interactions of a single subhalo
     """
@@ -998,77 +1095,63 @@ class SubhaloView(MultiView):
             ):
 
         h = self.pov
-        anim_slc = slice(self.start, self.stop)
-        alv = h.getAlive()[anim_slc]
-        fid_pids = h.getField(fid_key)[anim_slc][alv]
-        alt_pids = h.getField(alt_key)[anim_slc][alv]
-        
-        snaps = np.arange(self.start, self.stop)
-        relevant_snaps = snaps[alv]
-        if relevant_snaps.size == 0:
-            return
-        
-        # create masks for each category
-        N = len(relevant_snaps)
+        fid_pids = h.getField(fid_key)
+        alt_pids = h.getField(alt_key)
         fid_sub = fid_pids > 0
         alt_sub = alt_pids > 0
         same = fid_pids == alt_pids
         hts_mask = (~fid_sub & alt_sub)
         sth_mask = (fid_sub & ~alt_sub)
         dp_mask = (fid_sub & alt_sub & ~same)
-        categories = np.zeros(N, dtype = int)
+        categories = np.zeros(len(h.z), dtype=int)
         categories[hts_mask] = 1
         categories[sth_mask] = 2
         categories[dp_mask] = 3
 
-        # prepare segment info
-        seg_starts = [max(h._first, self.start)]
-        seg_cats = [categories[0]]
-        for i in range(1, N):
-            if categories[i] != categories[i-1]:
-                seg_starts.append(i + seg_starts[0])
-                seg_cats.append(categories[i])
-        seg_starts.append(min(h._last, self.stop))
-        # create segments
         colors = [agree_col, host_to_sub_col, sub_to_host_col, dif_parent_col]
         labels = [agree_lab, host_to_sub_lab, sub_to_host_lab, dif_parent_lab]
-        for i in range(len(seg_starts) - 1):
-            if i == 0:
-                start_snap = seg_starts[i]
-            else:
-                start_snap = seg_starts[i] - 1
-            stop_snap = seg_starts[i+1]
-            seg_len = stop_snap - start_snap
-            seg_cat = seg_cats[i]
-
-            style = {}
-            style[gn.COLOR] = colors[seg_cat]
-            style[gn.LABEL] = labels[seg_cat]
-
-
-            # if it's the first segment *and* genuinely only one point, do a Marker
-            if seg_len == 1 and i == 0:
-
-                # Add a Marker instead of a Line
-                evt = Event(start_snap)
-                m = Marker(h, evt)
-                m.setStyle(style)
-                m.setSize(self._getDefaultPointSize())
-                m.setShape('sphere')
-                m.setName(f"marker_{h.hid}_{start_snap}")
-                self.addGraphic(m)
-            else:
-                segment = self.addSegment(h.hid, start_snap, stop_snap)
-                segment.setStyle(style)
+        styles = {
+            category: {
+                gn.COLOR: colors[category],
+                gn.LABEL: labels[category],
+            }
+            for category in range(4)
+        }
+        self.showTjyByState(
+            h.hid,
+            categories,
+            styles,
+            name_prefix="parent_difference",
+        )
         return
 
 
 class HierarchyView(Scene):
-    # for viewing multi-level systems
-    def __init__(self, system):
+    """View a multilevel system under one parent-hierarchy definition."""
+
+    def __init__(self, system, parent_key):
         super().__init__(system)
+        self.parent_key = str(parent_key)
+        for halo in self.sys.halos:
+            if not halo.hasField(self.parent_key):
+                raise ValueError(
+                    f"halo {halo.hid} does not define hierarchy field "
+                    f"{self.parent_key!r}"
+                )
 
-    
-    
+    def showHierarchyArrows(self, halo_ids=None):
+        """Show all time-dependent parent links within the selected system."""
+        ids = self.sys.hids if halo_ids is None else halo_ids
+        arrows = []
+        for halo_id in _toIterable(ids):
+            arrows.extend(
+                super().addParentArrows(int(halo_id), self.parent_key)
+            )
+        return arrows
 
+    def showTjys(self):
+        trajectories = []
+        for halo in self.sys.halos:
+            trajectories.append(self.addTjy(halo.hid))
+        return trajectories
     

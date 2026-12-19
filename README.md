@@ -36,7 +36,11 @@ sys = System([host_halo, sub_halo], spa['simulation']['box_size'] * 1e3) # conve
 sys.setCoMOrigin() 
 ```
 
-Note that Phalanx handles periodic boundary conditions internally upon the construction of a System object by tranforming and aligning the positions of the constituent objects. This means that the displayed positions are not exactly the same as the raw values from the catalog, although the relative positions within the system are preserved. Consequently, creating two separate Systems and then displaying them within the same animation is discouraged, although not explicitly disallowed by the code.
+Phalanx handles periodic boundary conditions when constructing a `System`. Each
+halo retains its untouched catalog positions alongside a PBC-normalized base
+trajectory. Changing between simulation-, halo-, center-of-mass-, and custom
+origins always rebuilds from that base, so coordinate transformations do not
+accumulate.
 
 # Step 2: How to Display it
 
@@ -53,6 +57,45 @@ hv.showOrigin() # show center of pov halo
 hv.addEvents() # show events that are contained in each halo
 hv.autoCam() # automatically find the optimal camera settings to display info
 ```
+
+### Coordinate frames and aligned cameras
+
+Systems retain metadata describing their coordinate units, origin convention,
+origin reference, time dependence, and axis basis. A scene combines that
+metadata with its display units through `getCoordinateFrame()`.
+
+After configuring one reference camera, copy it to other scenes with:
+
+```python
+left.autoCam(overwrite=True)
+right.align_camera_to(left)
+```
+
+Camera settings live in a typed `CameraSpec`, while the exact selected frame
+sequence lives in a `Timeline`. The scenes may contain different halos and
+different trajectories: alignment does not compare their objects or positions.
+It always rejects different animation ranges or frame counts. Coordinate-frame
+differences warn by default; use `on_coordinate_mismatch="error"` for a strict
+comparison workflow or `"ignore"` when the mismatch is intentional.
+
+Custom origins can provide a semantic name so separately constructed systems
+can identify a shared frame:
+
+```python
+system.setCustomOrigin(origin, frame_id="pair_center")
+```
+
+`CoordinateFrame` records the length-unit label, comoving/physical scaling,
+semantic origin, time dependence, and axis basis. Custom origins require an
+explicit `frame_id`, preventing unrelated anonymous frames from appearing
+compatible.
+
+Scene subclasses no longer inherit coordinate choices from one another.
+`MultiView` and `SubhaloView` begin in the system frame; callers explicitly
+select units and an origin. `HierarchyView(system, parent_key)` represents one
+multilevel parent definition and can show all in-system links with
+`showHierarchyArrows()`. `setAnimToUnionLifetime()` is available on every
+scene.
 
 ## Interpolation
 
@@ -77,6 +120,41 @@ Continuous fields such as position, radius, mass, and velocity are linearly
 interpolated in `snap_t`. Categorical fields such as `pid`, `upid`, and `status`
 are held fixed at their previous source-snapshot value. If the halos were not
 loaded with `snap_t` or graphics objects are already created, interpolation raises an error.
+
+Interpolation is currently incompatible with 2D insets.
+
+## 2D Insets
+
+A scene can optionally render one frame-aligned Matplotlib inset. A custom inset
+callback receives an axes and an `InsetFrame` containing the scene, frame index,
+snapshot/timestep, simulation time, and redshift:
+
+```python
+def draw_inset(ax, frame):
+    halo = frame.scene.sys.getHalo(sub_halo.hid)
+    snaps = np.arange(frame.snapshot + 1)
+    ax.plot(snaps, halo.mass[:frame.snapshot + 1])
+    ax.set_ylabel("Mass")
+
+hv.addInset(draw_inset, location="lower_right")
+```
+
+For a cumulative single-series plot, `addHistoryInset` supplies consistent dark
+styling and freezes the limits, tick locations, and tick labels across all frames:
+
+```python
+halo = hv.sys.getHalo(sub_halo.hid)
+hv.addHistoryInset(
+    halo.mass,
+    xlabel="Snapshot",
+    ylabel="Mass",
+    yscale="log",
+    yticks=[1e10, 1e11, 1e12],  # optional override
+)
+```
+
+The input arrays must span the scene's complete timeline. Insets are rendered
+during export and overlaid during the normal ffmpeg movie-assembly step.
 
 ## Graphics
 The Scene class hosts a list of Graphic objects, which contain instructions and stylings for the different visual elements shown within the animation.

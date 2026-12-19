@@ -9,10 +9,12 @@ import numpy as np
 try:
     from .containers import Halo, System
     from .scenes import Scene
+    from .specs import Timeline
     from . import global_names as gn
 except ImportError:
     from containers import Halo, System
     from scenes import Scene
+    from specs import Timeline
     import global_names as gn
 
 
@@ -181,10 +183,13 @@ def resampleHalo(
     return out
 
 
-def _copy_system_with_halos(system: System, halos) -> System:
+def _copy_system_with_halos(system: System, halos, base_halos) -> System:
     out = copy.copy(system)
     out.halos = list(halos)
     out.hids = np.array([h.hid for h in out.halos], dtype=int)
+    out._base_positions = [halo.getPos() for halo in base_halos]
+    for halo, base in zip(out.halos, out._base_positions):
+        halo.catalog_pos = base.copy()
     return out
 
 
@@ -205,7 +210,20 @@ def resampleSystem(
         )
         for halo in system.halos
     ]
-    return _copy_system_with_halos(system, halos)
+    base_halos = []
+    for halo, base_position in zip(system.halos, system._base_positions):
+        base_halo = copy.deepcopy(halo)
+        base_halo.pos = base_position.copy()
+        base_halo.catalog_pos = base_position.copy()
+        base_halos.append(
+            resampleHalo(
+                base_halo,
+                target_time,
+                continuous_fields=continuous_fields,
+                categorical_fields=categorical_fields,
+            )
+        )
+    return _copy_system_with_halos(system, halos, base_halos)
 
 
 def resampleScene(
@@ -225,6 +243,12 @@ def resampleScene(
         raise ValueError("resampleScene must be called before graphics are added")
     if getattr(scene, "texts", None):
         raise ValueError("resampleScene must be called before text overlays are added")
+    if getattr(scene, "_inset", None) is not None:
+        raise ValueError("2D insets are not compatible with interpolated scenes")
+    if scene.camera.has_dynamic_tracks():
+        raise ValueError(
+            "resampleScene must be called before dynamic camera tracks are added"
+        )
 
     source_time = scene.sys.getTime()
     if not all(getattr(halo, "_has_explicit_time", False) for halo in scene.sys.halos):
@@ -249,7 +273,8 @@ def resampleScene(
         )
     out.graphics = []
     out.texts = []
-    out.start = 0
-    out.stop = target_time.size
-    out.render_props = copy.deepcopy(scene.render_props)
+    out.timeline = Timeline.from_system(out.sys)
+    out.camera = scene.camera.copy()
+    out._inset = None
+    out._is_interpolated = True
     return out
