@@ -1,11 +1,67 @@
 import numpy as np
 from numpy.linalg import eigh, norm
+from dataclasses import dataclass, replace
 try:
     from . import global_names as gn
 except ImportError:
     import global_names as gn
-from typing import List, Tuple, Union
+from typing import Hashable, List, Optional, Tuple, Union
 import warnings
+
+
+@dataclass(frozen=True)
+class CoordinateFrame:
+    """Semantic coordinate metadata, independent of the objects being shown."""
+
+    length_unit: str = "catalog"
+    cosmological_scaling: str = "comoving"
+    origin_type: str = "simulation"
+    origin_reference: Optional[Hashable] = None
+    origin_time_dependent: bool = False
+    origin_frame_id: Optional[str] = None
+    basis: Tuple[Tuple[float, float, float], ...] = (
+        (1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+    )
+
+    def with_scaling(self, scaling: str) -> "CoordinateFrame":
+        return replace(self, cosmological_scaling=scaling)
+
+    def differences(self, other: "CoordinateFrame") -> dict:
+        """Return a description of each incompatible frame property."""
+        if not isinstance(other, CoordinateFrame):
+            return {"type": (type(self).__name__, type(other).__name__)}
+        fields = (
+            "length_unit",
+            "cosmological_scaling",
+            "origin_type",
+            "origin_reference",
+            "origin_time_dependent",
+            "origin_frame_id",
+            "basis",
+        )
+        return {
+            field: (getattr(self, field), getattr(other, field))
+            for field in fields
+            if getattr(self, field) != getattr(other, field)
+        }
+
+    def is_compatible(self, other: "CoordinateFrame") -> bool:
+        return not self.differences(other)
+
+    def to_dict(self) -> dict:
+        return {
+            "length_unit": self.length_unit,
+            "cosmological_scaling": self.cosmological_scaling,
+            "origin_type": self.origin_type,
+            "origin_reference": self.origin_reference,
+            "origin_time_dependent": self.origin_time_dependent,
+            "origin_frame_id": self.origin_frame_id,
+            "basis": [list(row) for row in self.basis],
+        }
+
+
 class Event:
     """
     stores info about some event that happens to halo. Often particular kinds
@@ -96,7 +152,8 @@ class Halo:
     """
     def __init__(self, hid, pos, redshift, time=None, alive=None, **opt_fields):
         self.hid = hid
-        self.pos = np.asarray(pos) # positions are expected to be comoving
+        self.catalog_pos = np.asarray(pos, dtype=float).copy()
+        self.pos = self.catalog_pos.copy() # positions are expected to be comoving
         if len(self.pos.shape) != 2 or self.pos.shape[1] != 3:
             raise ValueError(f"position needs to have shape (n, 3), has {self.pos.shape}")
         self.z = redshift
@@ -202,7 +259,7 @@ class Halo:
     # --- Property Accessors for Common Fields --- #
 
     def getPos(self):
-        return self.pos
+        return self.pos.copy()
     
     @property
     def radius(self):
@@ -242,10 +299,17 @@ class System:
     """
     A class that handles how halos interface within a particular system
     """
-    def __init__(self, halo_list : List[Halo], boxsize : float):
+    def __init__(
+        self,
+        halo_list: List[Halo],
+        boxsize: float,
+        *,
+        length_unit: str = "catalog",
+    ):
         self.halos = halo_list
         self.hids = np.array([h.hid for h in self.halos], dtype=int)
         self.boxsize = boxsize  # comoving
+        self.coordinate_frame = CoordinateFrame(length_unit=length_unit)
         self._rmPBC()           # unwrap + align once at construction
         return
     
@@ -276,6 +340,13 @@ class System:
                 raise Exception(f"id mismatch at idx {h}")
 
         self._rmPBC()
+        self.coordinate_frame = replace(
+            self.coordinate_frame,
+            origin_type="simulation",
+            origin_reference=None,
+            origin_time_dependent=False,
+            origin_frame_id=None,
+        )
         
     def getZ(self):
         if not self.halos:
@@ -413,10 +484,10 @@ class System:
 
         L = self._Lvec()
 
-        # 1) Unwrap each halo's trajectory
+        # 1) Rebuild from the untouched catalog positions, then unwrap.
         for h in self.halos:
             alive = h.getAlive()
-            h.pos = self._unwrap_positions(h.pos, alive)
+            h.pos = self._unwrap_positions(h.catalog_pos, alive)
 
         # 2) Single-image alignment across halos
         # Use the first halo with any alive frames as reference
@@ -454,6 +525,14 @@ class System:
                 f"(span={span}, box={L}). Keeping unwrapped coordinates; "
                 "views may show a large cosmological volume with PBC context."
             )
+        self._base_positions = [h.pos.copy() for h in self.halos]
+
+    def _restore_base_positions(self):
+        """Restore the PBC-normalized positions before applying a new origin."""
+        if len(self._base_positions) != len(self.halos):
+            raise RuntimeError("system base positions are inconsistent with its halos")
+        for halo, base in zip(self.halos, self._base_positions):
+            halo.pos = base.copy()
 
 
     # ---------- Origin setters ----------
@@ -463,6 +542,7 @@ class System:
         Shift all positions so the center of mass at each snapshot is at the origin,
         using only alive halos for each snapshot. No periodic wrapping expected.
         """
+        self._restore_base_positions()
         nsnaps = self.halos[0].pos.shape[0]
         all_alive = np.array([h.getAlive() for h in self.halos])  # (H, T)
 
@@ -475,6 +555,13 @@ class System:
                 if all_alive[k, s]:
                     h.pos[s] = h.pos[s] - com
                 k += 1
+        self.coordinate_frame = replace(
+            self.coordinate_frame,
+            origin_type="center_of_mass",
+            origin_reference=None,
+            origin_time_dependent=True,
+            origin_frame_id=None,
+        )
 
     def getCoM(self, s):
         all_pos  = np.array([h.pos  for h in self.halos])   # (H, T, 3)
@@ -489,14 +576,19 @@ class System:
 
         return com
     
-    def setCustomOrigin(self, orig_pos):
+    def setCustomOrigin(self, orig_pos, frame_id):
         """
         Shift all positions so orig_pos is at the origin.
         orig_pos can be shape (nsnaps, 3) or (3,) for static origin.
+        frame_id identifies equivalent custom frames across systems.
         No wrapping; PBC presumed handled already.
         """
+        if not isinstance(frame_id, str) or not frame_id:
+            raise ValueError("custom origins require a non-empty frame_id")
+        self._restore_base_positions()
         nsnaps = self.halos[0].pos.shape[0]
         orig_pos = np.asarray(orig_pos, dtype=float)
+        is_time_dependent = orig_pos.shape != (3,)
         if orig_pos.shape == (3,):
             orig_pos = np.broadcast_to(orig_pos, (nsnaps, 3))
         elif orig_pos.shape != (nsnaps, 3):
@@ -505,12 +597,20 @@ class System:
         for h in self.halos:
             alive = h.getAlive()
             h.pos[alive, :] = h.pos[alive, :] - orig_pos[alive, :]
+        self.coordinate_frame = replace(
+            self.coordinate_frame,
+            origin_type="custom",
+            origin_reference=None,
+            origin_time_dependent=is_time_dependent,
+            origin_frame_id=frame_id,
+        )
 
     def setHaloOrigin(self, halo_id):
         """
         Shift all positions so the halo with given ID sits at the origin (per snapshot).
         Assumes all trajectories are already continuous (PBCs removed).
         """
+        self._restore_base_positions()
         idxs = np.where(self.hids == halo_id)[0]
         if len(idxs) == 0:
             raise ValueError(f"Host halo ID {halo_id} not found")
@@ -522,3 +622,10 @@ class System:
         for h in self.halos:
             both = h.getAlive() & host_alive
             h.pos[both, :] = h.pos[both, :] - host_pos[both, :]
+        self.coordinate_frame = replace(
+            self.coordinate_frame,
+            origin_type="halo",
+            origin_reference=int(halo_id),
+            origin_time_dependent=True,
+            origin_frame_id=None,
+        )

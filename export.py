@@ -10,6 +10,11 @@ except ImportError:
     import global_names as gn
 import shutil
 
+try:
+    from .insets import render_scene_inset, write_frame_manifest
+except ImportError:
+    from insets import render_scene_inset, write_frame_manifest
+
 
 def write_pvd(pvd_path, vtp_outputs):
     """
@@ -41,10 +46,12 @@ def export(scene : Scene, out_dir, delete_prev = True):
 
     # 3. Write VTP and PVD files and collect outputs
     style = {}
+    all_timesteps = set()
 
     for gph in graphics:
         vtp_outputs = []  # List of tuples: (grpname, fname, timestep)
         fnames, tsteps = gph.writeVTP(vtp_dir, scene.start, scene.stop)
+        all_timesteps.update(float(ts) for ts in tsteps)
         name = gph.getName()
         for fn, ts in zip(fnames, tsteps):
             vtp_outputs.append((name, fn, ts))
@@ -59,5 +66,17 @@ def export(scene : Scene, out_dir, delete_prev = True):
     style_path = os.path.join(vtp_dir, 'style.json')
     with open(style_path, 'w') as f:
         json.dump(style, f, indent=2)
+
+    frame_timesteps = sorted(all_timesteps)
+    if not frame_timesteps:
+        raise ValueError("Scene export produced no timesteps; add at least one graphic before exporting")
+    expected_timesteps = [float(value) for value in scene.timeline.frame_indices]
+    if frame_timesteps != expected_timesteps:
+        raise ValueError(
+            "exported graphic timesteps do not match the scene timeline: "
+            f"{frame_timesteps} != {expected_timesteps}"
+        )
+    write_frame_manifest(out_dir, expected_timesteps)
+    render_scene_inset(scene, out_dir, expected_timesteps)
 
     return

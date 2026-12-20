@@ -1,0 +1,12 @@
+site_name: Phalanx
+theme:
+  name: material
+  palette:
+    scheme: slate
+    primary: indigo
+nav:
+  - First animation: index.md
+  - Data and timing: data.md
+  - Scene API: api.md
+  - Gallery: gallery.md
+  - Lower-level API: advanced.md

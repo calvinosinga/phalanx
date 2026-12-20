@@ -24,6 +24,7 @@ INTERP_STEP = 'stepping'
 VIEW_SIZE = 'view_size'
 SCENE_KEY = '_scene'
 TEXT = 'text'
+LEGEND_FONT_SIZE = 'legend_font_size'
 # graphics style constants - all should be implemented in graphic._setStyle
 COLOR = 'color'
 OPACITY = 'opacity'
