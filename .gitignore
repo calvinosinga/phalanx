@@ -1,3 +1,10 @@
 _*
+!__init__.py
 .*
 *.pkl
+
+!.github/
+*.egg-info/
+build/
+dist/
+site/
