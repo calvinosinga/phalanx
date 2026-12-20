@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "Please cite Phalanx and record the commit used for your visualization."
+title: Phalanx
+type: software
+authors:
+  - family-names: Osinga
+    given-names: Calvin
+version: 0.1.0.dev0
