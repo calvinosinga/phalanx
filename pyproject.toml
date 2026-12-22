@@ -12,9 +12,10 @@ dependencies = ["numpy>=1.23"]
 authors = [{name = "Calvin Osinga"}]
 
 [project.optional-dependencies]
+oi = ["scipy>=1.9"]
 viz = ["pyvista>=0.43", "matplotlib>=3.7", "pillow>=10"]
 docs = ["mkdocs-material>=9.5,<10"]
-test = ["pytest>=7"]
+test = ["pytest>=7", "scipy>=1.9"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

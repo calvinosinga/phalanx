@@ -29,7 +29,7 @@ mor = moria.load('moria.hdf5')
 spa = sparta.load('sparta.hdf5', res_match = ['ifl', 'tjy', 'oct'])
 smi = utils.SMInterface(spa, mor)
 
-import phalanx.load_sparta as ls
+import phalanx.viz.load_sparta as ls
 
 host_halo = ls.makeHalo(smi, host_id)
 sub_halo = ls.makeHalo(smi, halo_id)
@@ -39,7 +39,7 @@ ls.addPeri(smi, [sub_halo]) # adds pericenter events (see below) to each halo
 ## Containers 
 There are three kinds of data containers: Event, Halo, and System. An Event (has several subclasses) indicates when something happens to a halo and contains specifications for how/when that event should be marked. A Halo object contains the data relevant to a single halo. A System contains methods that require interfacing between halos.
 ```python
-from phalanx.containers import System
+from phalanx.viz.containers import System
 sys = System([host_halo, sub_halo], spa['simulation']['box_size'] * 1e3) # convert box size to kpc/h
 # adjust halo positions to be wrt the center of mass of the system
 sys.setCoMOrigin() 
@@ -72,7 +72,7 @@ Estimating a reference position does not change the halo's catalog lifetime.
 An assortment of scenes are provided for common use cases. Use the functions each scene provides to determine what aspects of the data should be shown. 
 
 ```python
-from phalanx.scenes import HostView
+from phalanx.viz.scenes import HostView
 hv = HostView(sys, host_halo.hid) # scene that centers on a specific halo
 hv.setAnimSnap(150, 192) # set what snapshots we want to animate
 hv.showTjys() # show tjys of other halos
@@ -140,7 +140,7 @@ is useful for smoother diagnostic animations. Interpolation must be done in phys
 simulation time (`snap_t`).
 
 ```python
-from phalanx.interpolate import resampleScene
+from phalanx.viz.interpolate import resampleScene
 
 hv = HostView(sys, host_halo.hid)
 hv.setAnimSnap(150, 192)
@@ -220,14 +220,14 @@ hv.autoCam(padding_frac=0.1)
 Paraview expects the data to be input as visual toolkit files (VTK), so we export the data into VTKs and style instructions into JSONs. The stylings are applied during the render stage.
 
 ```python
-from phalanx.export import export
+from phalanx.viz.export import export
 export(hv, f'{host_id}_{halo_id}_hv')
 ```
 
 # Step 4: Render
 Create the animation
 ```python
-from phalanx.render_pv import render
+from phalanx.viz.render_pv import render
 render('2328507_1061_hv', 10, True, True)
 ```
 
@@ -267,8 +267,8 @@ entry is `None`. It does not start ParaView or test graphics drivers.
 ## Safe reruns and independent encoding
 
 ```python
-from phalanx.export import export
-from phalanx.render_pv import encodeMovie, render, require_tools
+from phalanx.viz.export import export
+from phalanx.viz.render_pv import encodeMovie, render, require_tools
 
 require_tools("pvpython", "ffmpeg")
 export(hv, "example")

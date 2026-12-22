@@ -26,4 +26,4 @@ The project uses one distribution. A future OI implementation should accept arra
 - `examples/` contains standalone scripts and small example inputs.
 - `docs/` contains the MkDocs source and gallery media.
 
-The root `__init__.py` supports earlier `tools.phalanx` imports when this checkout is nested in dynsub. Setuptools only discovers packages under `src/`. Use `import phalanx` in new standalone code. A future OI subpackage can live under `src/phalanx/oi/` when implementation begins.
+Setuptools only discovers packages under `src/`. Use `import phalanx` in applications and tests. A future OI subpackage can live under `src/phalanx/oi/` when implementation begins.

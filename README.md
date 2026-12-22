@@ -14,6 +14,7 @@ The last command requires ParaView's `pvpython` and FFmpeg on PATH. It writes `o
 
 - [First animation](docs/index.md)
 - [Data and timing](docs/data.md)
+- [Orbital hierarchies](docs/oi.md)
 - [Scene API](docs/api.md)
 - [Gallery](docs/gallery.md)
 - [Lower-level API](docs/advanced.md)

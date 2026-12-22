@@ -7,6 +7,7 @@ theme:
 nav:
   - First animation: index.md
   - Data and timing: data.md
+  - Orbital hierarchies: oi.md
   - Scene API: api.md
   - Gallery: gallery.md
   - Lower-level API: advanced.md
