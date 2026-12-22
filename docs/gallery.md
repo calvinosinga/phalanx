@@ -2,7 +2,7 @@
 
 ## Reading a trajectory
 
-<video controls muted playsinline width="75%" src="../gallery/orbit.mp4"></video>
+<video controls muted playsinline width="75%" src="gallery/orbit.mp4"></video>
 
 Run `python examples/orbit.py`. Follow the dot through the gold marker. The half-second pause highlights a sampled position. The trailing line eventually leaves it behind.
 
@@ -10,7 +10,7 @@ Run `python examples/orbit.py`. Follow the dot through the gold marker. The half
 
 ## Do companions stay together?
 
-<video controls muted playsinline width="75%" src="../gallery/group.mp4"></video>
+<video controls muted playsinline width="75%" src="gallery/group.mp4"></video>
 
 Run `python examples/group.py`. The white point is the host center. Follow the spacing between the other five tracks as they cross the translucent host boundary. Apparent proximity in projection alone cannot establish binding.
 

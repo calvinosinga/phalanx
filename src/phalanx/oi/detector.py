@@ -108,3 +108,21 @@ class PericenterDetector:
             if "vt_peri" in columns:
                 vt[i] = tangential
             vr[i], radius[i] = radial, r
+
+
+@dataclass(frozen=True, init=False)
+class SpartaDetector(PericenterDetector):
+    """SPARTA orbit-count defaults for supplied tracer histories and starts.
+
+    This preset requires the anchor circular speed to enforce the speed cut.
+    Use PericenterDetector directly to customize the thresholds.
+    """
+
+    def __init__(self):
+        super().__init__(max_orbits=3, max_alignment=.5, tangential_alignment=-.8,
+                         radial_max_radius=None, max_speed_factor=3.)
+
+    def detect(self, catalog, pairs, *, fields=()):
+        if catalog.v200m is None:
+            raise ValueError("SpartaDetector requires v200m for the 3 V200m speed cut")
+        return super().detect(catalog, pairs, fields=fields)

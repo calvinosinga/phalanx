@@ -28,6 +28,7 @@ Use color names, RGB triples in [0, 1] or hex strings. Each call returns the und
 - `scene.validate()` returns a report with errors and warnings. Use `report.require_valid(strict=True)` to reject warnings too.
 - `scene.preview(snapshot, path="frame.png")` and `scene.contact_sheet([0, 5], path="sheet.png")` render selected images.
 - `scene.pause(snapshot, seconds=1.)` sets additional hold time, rounded to whole frames.
+- `scene.save_paraview("inspection")` returns the saved state path. See [interactive ParaView](paraview.md) for loading and playback.
 - `scene.render("movie.mp4", fps=24)` stages a temporary export and replaces the movie after successful encoding. Temporary files disappear even on failure.
 - `scene.export("cache")` keeps the geometry for debugging or a separate rendering run. Presentation pauses belong to the direct render call.
 

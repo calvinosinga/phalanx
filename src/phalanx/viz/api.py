@@ -221,6 +221,16 @@ class Scene:
             self.camera.fit()
         export(self._scene, directory, strict=strict)
 
+    def save_paraview(self, directory, *, strict=False):
+        """Write persistent geometry and a ParaView state without encoding a movie."""
+        from . import render_pv
+        render_pv.require_tools("pvpython")
+        root = Path(directory).resolve()
+        self.export(root, strict=strict)
+        render_pv._run(["pvpython", render_pv.__file__, str(root), "--state-only"],
+                       "ParaView state export", root)
+        return root / "scene.pvsm"
+
     def render(self, path, *, fps=24):
         """Render directly to MP4 with temporary geometry."""
         from .render_pv import render

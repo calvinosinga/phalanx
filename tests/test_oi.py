@@ -143,3 +143,22 @@ def test_custom_sparta_order_preserves_vmax():
     e = PericenterCatalog([0], [1], [0])
     assert Hierarchy.from_events(c, e).pid[:,0].tolist() == [-1,10]
     assert Hierarchy.from_events(c, e, order="vmax").pid[:,0].tolist() == [20,-1]
+
+
+def test_sparta_defaults_and_speed_gate():
+    from phalanx.oi import SpartaDetector
+
+    detector = SpartaDetector()
+    assert detector.max_orbits == 3
+    assert detector.radial_max_radius is None
+    assert (detector.max_alignment, detector.tangential_alignment) == (.5, -.8)
+    catalog = orbit()
+    pairs = catalog.find_pairs()
+    with pytest.raises(ValueError, match="v200m"):
+        detector.detect(catalog, pairs)
+    catalog.v200m = np.ones_like(catalog.vmax)
+    catalog.velocity[0, 3, 0] = 3.
+    assert detector.detect(catalog, pairs).snap[0] == 2
+    catalog.velocity[0, 3, 0] = 3.01
+    assert 2 not in detector.detect(catalog, pairs).snap
+    assert PericenterDetector().max_orbits == 1

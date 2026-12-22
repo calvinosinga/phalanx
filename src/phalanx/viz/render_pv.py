@@ -107,7 +107,7 @@ def _ffmpeg_command(scene_dir, fps, movie_out, inset_metadata=None):
     return command
 
 
-def main(scene_dir, state_path=None, verbose=1, max_size=1024, preview=False):
+def main(scene_dir, state_path=None, verbose=1, max_size=1024, preview=False, state_only=False):
     import paraview.simple as pvs
     import xml.etree.ElementTree as ET
     import json
@@ -445,6 +445,14 @@ def main(scene_dir, state_path=None, verbose=1, max_size=1024, preview=False):
         frame_times = times
         num_frames = len(frame_times)
 
+    if state_only:
+        tk.Time = anim.AnimationTime = float(frame_times[0])
+        for actor in [*text_actors, *grph_label_actors]:
+            if actor["series"] is not None and len(actor["series"]):
+                actor["src"].Text = actor["series"][0]
+        _save_state(pvs, scene_dir, state_path)
+        return
+
     if verbose:
         print(f"rendering {num_frames} frames...")
 
@@ -493,6 +501,10 @@ def main(scene_dir, state_path=None, verbose=1, max_size=1024, preview=False):
     if verbose:
         print("saving state to pvsm")
     
+    _save_state(pvs, scene_dir, state_path)
+
+
+def _save_state(pvs, scene_dir, state_path):
     pvsm_path = state_path or os.path.join(scene_dir, "scene.pvsm")
     os.makedirs(os.path.dirname(os.path.abspath(pvsm_path)), exist_ok=True)
 
@@ -606,6 +618,7 @@ if __name__ == "__main__":
     parser.add_argument("state_path", nargs="?")
     parser.add_argument("--state")
     parser.add_argument("--preview", type=int)
+    parser.add_argument("--state-only", action="store_true")
     args = parser.parse_args()
     main(args.scene_dir, args.state or args.state_path,
-         max_size=args.preview or 1024, preview=args.preview is not None)
+         max_size=args.preview or 1024, preview=args.preview is not None, state_only=args.state_only)

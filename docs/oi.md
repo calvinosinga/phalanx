@@ -53,6 +53,17 @@ For manual catalogs pass a named (branch, snapshot) array, for example
 All three prescriptions use the chosen property for event orientation and
 tie ordering. Only `order` uses it to decide whether to replace a parent.
 
+## Use the SPARTA orbit-count defaults
+
+```python
+from phalanx.oi import SpartaDetector
+
+pairs = halos.find_pairs()
+events = SpartaDetector().detect(halos, pairs, fields="all")
+```
+
+The preset uses the SPARTA orbit-count defaults of three passages per pair, a speed ceiling of 3 V200m, direction cosine thresholds of 0.5 and −0.8, and no radial cutoff. Supply v200m to enforce the speed gate. The SPARTA catalog adapter provides it. Tracking starts and branch histories are your choice. This preset shares the detector limitations below. Use PericenterDetector for custom settings or PericenterCatalog.from_sparta to replay the recorded results.
+
 ## Redetect with prescription B
 
 ```python

@@ -68,3 +68,16 @@ def test_zero_parent_and_interpolated_switch(tmp_path):
     assert arrow.mask.tolist() == [False, False, True, True, False]
     scene.show_redshift()
     scene.export(tmp_path)
+
+
+def test_save_paraview(tmp_path, monkeypatch):
+    from phalanx.viz import render_pv
+
+    commands = []
+    monkeypatch.setattr(render_pv, "require_tools", lambda *names: commands.append(names))
+    monkeypatch.setattr(render_pv, "_run", lambda cmd, *args: commands.append(cmd))
+    state = make_scene().save_paraview(tmp_path)
+    assert state == tmp_path.resolve() / "scene.pvsm"
+    assert list((tmp_path / "vtp").glob("*.pvd"))
+    assert commands[0] == ("pvpython",)
+    assert commands[1][-2:] == [str(tmp_path.resolve()), "--state-only"]

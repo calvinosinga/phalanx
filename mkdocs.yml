@@ -5,9 +5,12 @@ theme:
     scheme: slate
     primary: indigo
 nav:
-  - First animation: index.md
+  - Overview: index.md
+  - Catalog tutorial: tutorial.md
+  - Interactive ParaView: paraview.md
   - Data and timing: data.md
   - Orbital hierarchies: oi.md
   - Scene API: api.md
   - Gallery: gallery.md
   - Lower-level API: advanced.md
+use_directory_urls: false
