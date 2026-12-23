@@ -1,5 +1,7 @@
 # Phalanx
 
+Pipeline for Halo Animation & Lineage Assessment in N-body eXperiments
+
 Phalanx connects orbital history to the three-dimensional motion of halos in cosmological simulations. When a satellite enters a cluster with its group, does it keep the group as its parent? Replay the encounters under different hierarchy rules, then rotate the system in ParaView to see what a single projection hides.
 
 ## Design philosophy
